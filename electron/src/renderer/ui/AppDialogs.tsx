@@ -32,6 +32,9 @@ export function AppDialogs(props: {
   setTheme: (theme: ThemeMode) => void;
   exportProgress: ExportProgress | null;
   exportPercent: number | null;
+  /** 已请求终止导出，等后端停下 */
+  exportCancelling: boolean;
+  onCancelExport: () => void;
   messageBox: MessageBoxState | null;
   setMessageBox: (state: MessageBoxState | null) => void;
   textDialog: TextDialogState | null;
@@ -43,7 +46,7 @@ export function AppDialogs(props: {
     managerOpen, setManagerOpen, connections, connectedName,
     onManagerOpen, onManagerEdit, onManagerDelete, onManagerRefresh,
     optionsOpen, setOptionsOpen, settings, theme, updateSettings, setTheme,
-    exportProgress, exportPercent, messageBox, setMessageBox, textDialog, answerText
+    exportProgress, exportPercent, exportCancelling, onCancelExport, messageBox, setMessageBox, textDialog, answerText
   } = props;
 
   return (
@@ -115,6 +118,16 @@ export function AppDialogs(props: {
                 : `已完成 ${exportProgress.current} / ${exportProgress.total} 张表 · 已写入 ${exportProgress.rows} 行`
                   + (exportProgress.totalRows > 0 ? ` / ${exportProgress.totalRows}` : "")}
             </div>
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="mini-btn is-danger"
+              disabled={exportCancelling}
+              onClick={onCancelExport}
+            >
+              {exportCancelling ? "正在终止…" : "终止"}
+            </button>
           </div>
         </Dialog>
       )}

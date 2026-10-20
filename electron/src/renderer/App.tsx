@@ -879,7 +879,7 @@ export function App() {
   const currentResult = activeTab && "result" in activeTab ? activeTab.result : null;
 
   /* 导出生命周期（结果集 CSV / Excel、单表与整库 .sql、进度事件） */
-  const { exportProgress, exportResult, exportTableSql, exportDatabaseSql, exportPercent } = useExport({
+  const { exportProgress, exportResult, exportTableSql, exportDatabaseSql, exportPercent, exportCancelling, cancelExport } = useExport({
     resultJobId: currentResult?.jobId,
     resolveSession: node => sessionOfNode(node),
     onError: setError,
@@ -1333,6 +1333,8 @@ export function App() {
         setTheme={setTheme}
         exportProgress={exportProgress}
         exportPercent={exportPercent}
+        exportCancelling={exportCancelling}
+        onCancelExport={() => void cancelExport()}
         messageBox={messageBox}
         setMessageBox={setMessageBox}
         textDialog={textDialog}

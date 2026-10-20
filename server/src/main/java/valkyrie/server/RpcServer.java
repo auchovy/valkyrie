@@ -69,6 +69,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -184,6 +185,7 @@ public class RpcServer
                         case "table.design" -> designTable(params);
                         case "table.export" -> exportTableSql(params);
                         case "database.export" -> exportDatabaseSql(params);
+                        case "export.cancel" -> cancelExport(params);
                         case "sql.suggest" -> suggestSql(params);
                         case "sql.warmSuggest" -> warmSuggest(params);
                         case "result.update" -> updateCell(params);
@@ -695,6 +697,40 @@ public class RpcServer
         /** 每页读取的行数：导出数据时分页把结果拼成 INSERT，避免一次性把所有行读进内存 */
         private static final int DUMP_PAGE_SIZE = 1000;
 
+        /**
+         * 正在导出的 token 中，被用户点「终止」的那些。
+         * 渲染层通过 export.cancel 置位，导出循环逐表 / 逐页检查后抛出 {@link ExportCancelledException} 跳出。
+         */
+        private final Set<String> cancelledExports = ConcurrentHashMap.newKeySet();
+
+        /** 用户终止导出：只用于跳出写文件的循环，不作为错误回给界面 */
+        private static final class ExportCancelledException extends RuntimeException
+        {
+                private ExportCancelledException()
+                {
+                        super(null, null, false, false);
+                }
+        }
+
+        /** 终止导出：置位取消标记；导出线程在下一个表 / 下一页处停下（已写出的半截文件会删掉） */
+        private Object cancelExport(JSONObject params)
+        {
+                String token = params.getString("token");
+
+                /* 上限保护：界面只在导出期间才会发终止请求，正常不会堆到这么大 */
+                if (token != null && !token.isBlank() && cancelledExports.size() < 4096)
+                        cancelledExports.add(token);
+
+                JSONObject ret = new JSONObject();
+                ret.put("cancelled", true);
+                return ret;
+        }
+
+        private boolean isExportCancelled(String token)
+        {
+                return token != null && cancelledExports.contains(token);
+        }
+
         private static final Set<String> NUMERIC_TYPES = Set.of(
                 "INT", "INTEGER", "TINYINT", "SMALLINT", "MEDIUMINT", "BIGINT",
                 "DECIMAL", "DEC", "NUMERIC", "NUMBER", "FLOAT", "DOUBLE", "REAL",
@@ -720,6 +756,8 @@ public class RpcServer
                 Dialect dialect = driver.getDialect();
                 int rowCount = 0;
                 int total = tables.size();
+                /* 是否已经创建 / 截断导出文件：终止时只删自己刚写了一半的文件，避免误删用户原有的同名文件 */
+                boolean fileCreated = false;
 
                 /*
                  * 建表语句逐表取，每张表都要连库查一次元数据，几百张表串行下来非常慢。
@@ -734,6 +772,9 @@ public class RpcServer
                         });
 
                 try {
+                        if (isExportCancelled(token))
+                                throw new ExportCancelledException();
+
                         List<Future<String>> ddlTasks = new ArrayList<>(total);
 
                         for (String table : tables)
@@ -746,6 +787,9 @@ public class RpcServer
                                 for (int index = 0; index < tables.size(); index++) {
                                         String table = tables.get(index);
 
+                                        if (isExportCancelled(token))
+                                                throw new ExportCancelledException();
+
                                         exportProgress(token, index, total, table, 0, 0, "count");
                                         totalRows += countRows(driver, dialect, context, table);
                                 }
@@ -755,6 +799,8 @@ public class RpcServer
 
                         /* 边生成边写文件：整库 dump 可能是 GB 级，全部攒进 StringBuilder 会先撑爆内存 */
                         try (BufferedWriter writer = Files.newBufferedWriter(Path.of(path), StandardCharsets.UTF_8)) {
+                                fileCreated = true;
+
                                 writer.write("-- Valkyrie SQL dump\n");
                                 writer.write("-- 数据库: " + (context.catalog() == null ? "" : context.catalog()));
 
@@ -768,6 +814,9 @@ public class RpcServer
                                 for (int index = 0; index < tables.size(); index++) {
                                         String table = tables.get(index);
 
+                                        if (isExportCancelled(token))
+                                                throw new ExportCancelledException();
+
                                         exportProgress(token, index, total, table, rowCount, totalRows, "dump");
 
                                         writer.write("-- ----------------------------\n");
@@ -775,7 +824,7 @@ public class RpcServer
                                         writer.write("-- ----------------------------\n");
 
                                         /* DDL 早已在后台并发取好，这里只等对应那张表的结果 */
-                                        String ddl = awaitDdl(ddlTasks.get(index)).trim();
+                                        String ddl = awaitDdl(ddlTasks.get(index), token).trim();
 
                                         writer.write(ddl);
                                         if (!ddl.endsWith(";"))
@@ -790,6 +839,9 @@ public class RpcServer
                                                 int offset = 0;
 
                                                 while (true) {
+                                                        if (isExportCancelled(token))
+                                                                throw new ExportCancelledException();
+
                                                         QueryResult result = driver.selectByPage(context, table, offset, DUMP_PAGE_SIZE);
                                                         List<GridRow> rows = result.getRows();
 
@@ -818,6 +870,8 @@ public class RpcServer
 
                                 /* 收尾：行数可能因精确统计而有出入，明确报一次进度，进度条才会走到 100% */
                                 exportProgress(token, total, total, null, rowCount, Math.max(totalRows, rowCount), "dump");
+                        } catch (ExportCancelledException e) {
+                                throw e;
                         } catch (Exception e) {
                                 throw new CoreException(e);
                         }
@@ -828,21 +882,52 @@ public class RpcServer
                         ret.put("rows", rowCount);
 
                         return ret;
+                } catch (ExportCancelledException e) {
+                        /* 用户点「终止」：半截文件没有保留价值，删掉后按「已取消」正常返回 */
+                        if (fileCreated) {
+                                try {
+                                        Files.deleteIfExists(Path.of(path));
+                                } catch (Exception cleanup) {
+                                        LOG.warn("删除未完成的导出文件失败: {}", path, cleanup);
+                                }
+                        }
+
+                        LOG.info("导出已终止: {}（已写出 {} 行）", path, rowCount);
+
+                        JSONObject ret = new JSONObject();
+                        ret.put("path", path);
+                        ret.put("tables", 0);
+                        ret.put("rows", rowCount);
+                        ret.put("cancelled", true);
+                        return ret;
                 } finally {
+                        if (token != null)
+                                cancelledExports.remove(token);
+
                         ddlWorkers.shutdownNow();
                 }
         }
 
-        /** 取后台并发任务的建表语句：中断或任务失败都让导出整体失败，避免写出半张表的脚本 */
-        private String awaitDdl(Future<String> task)
+        /**
+         * 取后台并发任务的建表语句：中断或任务失败都让导出整体失败；
+         * 等待期间轮询取消标记，用户点「终止」时不用等这一张表的 DDL 跑完。
+         */
+        private String awaitDdl(Future<String> task, String token)
         {
-                try {
-                        return task.get();
-                } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new CoreException(e);
-                } catch (ExecutionException e) {
-                        throw new CoreException(e.getCause() instanceof Exception cause ? cause : e);
+                while (true) {
+                        try {
+                                return task.get(200, TimeUnit.MILLISECONDS);
+                        } catch (TimeoutException e) {
+                                if (isExportCancelled(token)) {
+                                        task.cancel(true);
+                                        throw new ExportCancelledException();
+                                }
+                        } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new CoreException(e);
+                        } catch (ExecutionException e) {
+                                throw new CoreException(e.getCause() instanceof Exception cause ? cause : e);
+                        }
                 }
         }
 

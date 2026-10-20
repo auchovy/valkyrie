@@ -19,6 +19,8 @@ interface UseExportOptions {
 export function useExport(options: UseExportOptions) {
   const { resultJobId, resolveSession, onError, onStatus } = options;
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  /** 已点「终止」、等后端停下：按钮据此显示「正在终止…」 */
+  const [exportCancelling, setExportCancelling] = useState(false);
   /* 当前这次导出的 token：只接受与它匹配的进度事件，避免多次导出串台 */
   const exportTokenRef = useRef<string | null>(null);
 
@@ -69,6 +71,23 @@ export function useExport(options: UseExportOptions) {
     }
   }
 
+  /** 终止当前导出：后端在每张表 / 每页数据之间检查取消标记 */
+  async function cancelExport() {
+    const token = exportTokenRef.current;
+
+    if (!token || exportCancelling)
+      return;
+
+    setExportCancelling(true);
+
+    try {
+      await invoke("export.cancel", { token });
+    } catch (e) {
+      onError(messageOf(e));
+      setExportCancelling(false);
+    }
+  }
+
   /** 导出单张表：结构，或结构 + 数据（写成一份 .sql） */
   async function exportTableSql(node: SchemaNode, withData: boolean) {
     const target = resolveSession(node);
@@ -90,12 +109,17 @@ export function useExport(options: UseExportOptions) {
     setExportProgress({ token, current: 0, total: 0, totalRows: 0, table: node.label, rows: 0, phase: "count" });
 
     try {
-      const payload = await invoke<{ tables: number; rows: number }>("table.export", {
+      const payload = await invoke<{ tables: number; rows: number; cancelled?: boolean }>("table.export", {
         ...tableParams(target.sessionId, node),
         path,
         withData,
         token
       });
+
+      if (payload.cancelled) {
+        onStatus(`已取消导出 ${node.label}，未完成的文件已删除`);
+        return;
+      }
 
       onStatus(withData
         ? `已导出 ${node.label}（${payload.rows} 行）到 ${path}`
@@ -104,6 +128,7 @@ export function useExport(options: UseExportOptions) {
       onError(messageOf(e));
     } finally {
       exportTokenRef.current = null;
+      setExportCancelling(false);
       setExportProgress(null);
     }
   }
@@ -129,7 +154,7 @@ export function useExport(options: UseExportOptions) {
     setExportProgress({ token, current: 0, total: 0, totalRows: 0, table: node.label, rows: 0, phase: "count" });
 
     try {
-      const payload = await invoke<{ tables: number; rows: number }>("database.export", {
+      const payload = await invoke<{ tables: number; rows: number; cancelled?: boolean }>("database.export", {
         sessionId: target.sessionId,
         catalog: node.catalog ?? (node.kind === "CATALOG" ? node.label : undefined),
         schema: node.schema ?? (node.kind === "SCHEMA" ? node.label : undefined),
@@ -138,6 +163,11 @@ export function useExport(options: UseExportOptions) {
         token
       });
 
+      if (payload.cancelled) {
+        onStatus(`已取消导出 ${node.label}，未完成的文件已删除`);
+        return;
+      }
+
       onStatus(withData
         ? `已导出 ${payload.tables} 张表（${payload.rows} 行）到 ${path}`
         : `已导出 ${payload.tables} 张表的结构到 ${path}`);
@@ -145,6 +175,7 @@ export function useExport(options: UseExportOptions) {
       onError(messageOf(e));
     } finally {
       exportTokenRef.current = null;
+      setExportCancelling(false);
       setExportProgress(null);
     }
   }
@@ -163,5 +194,5 @@ export function useExport(options: UseExportOptions) {
     return null;
   })();
 
-  return { exportProgress, exportResult, exportTableSql, exportDatabaseSql, exportPercent };
+  return { exportProgress, exportResult, exportTableSql, exportDatabaseSql, exportPercent, exportCancelling, cancelExport };
 }
