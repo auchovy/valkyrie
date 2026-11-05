@@ -1,9 +1,9 @@
 import { messageOf, writeClipboard } from "../api";
 
-/** 复制文本并给状态栏反馈：成功提示前 40 字，失败走错误通道。 */
+/** 复制文本并给状态栏反馈：成功时提示前 40 字（敏感内容可传 label 覆盖），失败走错误通道。 */
 export async function copyTextToClipboard(
   text: string,
-  callbacks: { onStatus: (message: string) => void; onError: (message: string) => void }
+  callbacks: { onStatus: (message: string) => void; onError: (message: string) => void; label?: string }
 ): Promise<void> {
   try {
     const ok = await writeClipboard(text);
@@ -11,7 +11,9 @@ export async function copyTextToClipboard(
     if (!ok)
       throw new Error("写入剪贴板失败");
 
-    callbacks.onStatus(`已复制：${text.length > 40 ? text.slice(0, 40) + "…" : text}`);
+    callbacks.onStatus(callbacks.label
+      ? `已复制${callbacks.label}`
+      : `已复制：${text.length > 40 ? text.slice(0, 40) + "…" : text}`);
   } catch (e) {
     callbacks.onError(messageOf(e));
   }

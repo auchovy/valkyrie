@@ -629,8 +629,8 @@ export function App() {
 
   /* ------------------------------ 对象操作 ------------------------------ */
 
-  function copyText(text: string) {
-    return copyTextToClipboard(text, { onStatus: setStatus, onError: setError });
+  function copyText(text: string, label?: string) {
+    return copyTextToClipboard(text, { onStatus: setStatus, onError: setError, label });
   }
 
 
@@ -974,6 +974,7 @@ export function App() {
     renameConnectionFolder: folder => void renameConnectionFolder(folder),
     deleteConnectionFolder: folder => void deleteConnectionFolder(folder),
     moveConnectionToFolder: (name, folder) => void moveConnectionToFolder(name, folder),
+    connectionOfNode,
     copyDdl, clearTable, dropTable, dropTables,
     openScript, renameScript, deleteScript, openScriptList, createScript, openScriptFile,
     deleteScriptFiles, renameScriptFile, saveActiveScript,

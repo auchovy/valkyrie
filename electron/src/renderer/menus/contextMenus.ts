@@ -64,6 +64,8 @@ export interface MenuContext {
   renameConnectionFolder: (folder: string) => void;
   deleteConnectionFolder: (folder: string) => void;
   moveConnectionToFolder: (name: string, folder: string | null) => void;
+  /** 节点属于哪条连接（库 / 模式节点复制连接信息时用） */
+  connectionOfNode: (node: SchemaNode) => string | undefined;
   copyDdl: (node: SchemaNode) => void;
   clearTable: (node: SchemaNode) => void;
   dropTable: (node: SchemaNode) => void;
@@ -82,7 +84,7 @@ export interface MenuContext {
   stopQuery: () => void;
   explainActiveQuery: () => void;
   selectAllInPage: () => void;
-  copyText: (text: string) => void;
+  copyText: (text: string, label?: string) => void;
   revealPath: (path: string) => void;
   closeTabs: (mode: "current" | "others" | "left" | "right" | "all", id: string) => void;
   revealTreeNode: (node: SchemaNode) => void;
@@ -98,6 +100,62 @@ export function newConnectionMenuEntries(ctx: MenuContext): MenuEntry[] {
     image: dbLogoUrl(item.value) ?? undefined,
     action: () => ctx.setConnectionDialog({ mode: "new", initialType: item.value })
   }));
+}
+
+/**
+ * 「复制连接信息」的文本：主机 / 数据库 / 模式 / 账号 / 密码逐行列出。
+ * 空字段直接省略，避免复制出一堆空行（未填，或连接还没展开时拿不到模式）。
+ */
+export function connectionInfoText(
+  connection: SavedConnection,
+  detail: { catalog?: string; schema?: string } = {}
+): string {
+  /* 主机优先 host:port；SQLite 与自定义连接串没有 host，退回 JDBC URL / 文件路径 */
+  const address = [connection.host?.trim(), connection.port?.trim()].filter(Boolean).join(":");
+  const rows: [string, string | undefined][] = [
+    ["主机", address || connection.jdbcUrl?.trim()],
+    ["数据库", detail.catalog?.trim() || connection.db?.trim() || connection.sqlitePath?.trim()],
+    ["模式", detail.schema],
+    ["账号", connection.username],
+    ["密码", connection.password]
+  ];
+
+  return rows
+    .map(([label, value]) => [label, value?.trim()] as const)
+    .filter(([, value]) => Boolean(value))
+    .map(([label, value]) => `${label}: ${value}`)
+    .join("\n");
+}
+
+/** 连接下已经加载出来的模式名：连接没展开时为空，复制出来的文本就省略这一行 */
+function loadedSchemaNames(node: SchemaNode, ctx: MenuContext): string {
+  const names = new Set<string>();
+
+  const collect = (parentId: string, depth: number) => {
+    if (depth > 2)
+      return;
+
+    for (const child of ctx.treeChildren[parentId] ?? []) {
+      if (child.kind === "SCHEMA")
+        names.add(child.label);
+      else if (child.kind === "CATALOG")
+        collect(child.id, depth + 1);
+    }
+  };
+
+  collect(node.id, 0);
+  return [...names].join("、");
+}
+
+/** 复制某条连接（可带库 / 模式上下文）的访问信息 */
+function copyConnectionInfo(
+  detail: { connection?: string; catalog?: string; schema?: string },
+  ctx: MenuContext
+): void {
+  const connection = ctx.connections.find(item => item.name === detail.connection);
+
+  if (connection)
+    void ctx.copyText(connectionInfoText(connection, detail), "连接信息");
 }
 
 /* 右键菜单：与 JavaFX 版本保持一致 */
@@ -183,6 +241,10 @@ export function buildContextMenu(node: SchemaNode, ctx: MenuContext): MenuEntry[
       { label: "刷新", action: () => void ctx.refreshNode(node) },
       { separator: true },
       { label: "复制连接名", action: () => void ctx.copyText(node.label) },
+      {
+        label: "复制连接信息",
+        action: () => copyConnectionInfo({ connection: node.label, schema: loadedSchemaNames(node, ctx) }, ctx)
+      },
       { separator: true },
       {
         label: "编辑连接",
@@ -218,7 +280,14 @@ export function buildContextMenu(node: SchemaNode, ctx: MenuContext): MenuEntry[
       { label: "导出表结构和数据", action: () => void ctx.exportDatabaseSql(node, true) },
       { separator: true },
       { label: "刷新", action: () => void ctx.refreshObjectList(node) },
-      { label: "复制名称", action: () => void ctx.copyText(node.label) }
+      { label: "复制名称", action: () => void ctx.copyText(node.label) },
+      {
+        label: "复制连接信息",
+        action: () => copyConnectionInfo(
+          { connection: ctx.connectionOfNode(node), catalog: node.label, schema: loadedSchemaNames(node, ctx) },
+          ctx
+        )
+      }
     ];
   }
 
@@ -234,7 +303,14 @@ export function buildContextMenu(node: SchemaNode, ctx: MenuContext): MenuEntry[
       { label: "导出表结构和数据", action: () => void ctx.exportDatabaseSql(node, true) },
       { separator: true },
       { label: "刷新列表", action: () => void ctx.refreshObjectList(node) },
-      { label: "复制名称", action: () => void ctx.copyText(node.label) }
+      { label: "复制名称", action: () => void ctx.copyText(node.label) },
+      {
+        label: "复制连接信息",
+        action: () => copyConnectionInfo(
+          { connection: ctx.connectionOfNode(node), catalog: node.catalog, schema: node.label },
+          ctx
+        )
+      }
     ];
   }
 
