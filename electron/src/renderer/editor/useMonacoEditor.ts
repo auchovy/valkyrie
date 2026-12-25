@@ -5,7 +5,7 @@ import { resolveFontFamily, type AppSettings } from "../settings";
 import type { WorkTab } from "../app/appTypes";
 import type { SqlResolver } from "../tabs/tabHelpers";
 import { DEFAULT_SQL } from "../app/appConstants";
-import { registerCompletionProvider, type SuggestionContext } from "./completionProvider";
+import { registerCompletionProvider, SNIPPET_SUGGEST_COMMAND, type SuggestionContext } from "./completionProvider";
 import { registerTableHighlight } from "./tableHighlight";
 import { registerTableLinks } from "./tableLinks";
 import { ensureGithubDarkTheme, resolveThemeMode } from "./editorTheme";
@@ -251,6 +251,20 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     const completionProvider = registerCompletionProvider(() => suggestionContextRef.current);
 
     /*
+     * 代码片段展开后光标停在占位符上（如 table_name），Monaco 不会主动弹提示；
+     * 接受片段后延迟一帧触发一次建议，此时占位符选区已经就绪。
+     */
+    const snippetSuggestCommand = monaco.editor.registerCommand(SNIPPET_SUGGEST_COMMAND, () => {
+      if (!settingsRef.current.suggestEnabled)
+        return;
+
+      window.setTimeout(() => {
+        if (editor.getModel())
+          editor.trigger("snippet", "editor.action.triggerSuggest", null);
+      }, 0);
+    });
+
+    /*
      * 表名表现：
      * - 平时用装饰给语法高亮色（editor-table-ref）；
      * - 按住 Cmd/Ctrl 时由 LinkProvider 标成链接（CSS 改成蓝色 + 手型，不下划线），点击打开表。
@@ -441,6 +455,7 @@ export function useMonacoEditor(options: UseMonacoEditorOptions) {
     return () => {
       cancelAnimationFrame(retokenizeRaf);
       containerObserver.disconnect();
+      snippetSuggestCommand.dispose();
       completionProvider.dispose();
       tableHighlight?.dispose();
       tableLinks?.dispose();

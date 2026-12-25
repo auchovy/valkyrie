@@ -35,6 +35,9 @@ export function completionKind(kind: string): monaco.languages.CompletionItemKin
 /** 数据层没在「一眨眼」的时间里答复就先出这些：内置关键字 + 光标位置急需的表名 */
 const FALLBACK_MS = 600;
 
+/** 片段展开后停在占位符（例如 table_name）上不会自动弹提示：接受时执行这个命令补一次触发 */
+export const SNIPPET_SUGGEST_COMMAND = "valkyrie.editor.snippetTriggerSuggest";
+
 function mergeItems(primary: SuggestionItem[], extra: SuggestionItem[]): SuggestionItem[] {
   const merged = new Map<string, SuggestionItem>();
 
@@ -68,6 +71,10 @@ export function registerCompletionProvider(getContext: () => SuggestionContext):
     /* 片段交给 Monaco 展开 ${1:...} 占位符 */
     insertTextRules: item.kind === "Snippet"
       ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+      : undefined,
+    /* 展开后选区停在第一个占位符上，主动弹一次候选，省得删掉再重敲 */
+    command: item.kind === "Snippet" && /\$\{\d+/.test(item.insertText ?? "")
+      ? { id: SNIPPET_SUGGEST_COMMAND, title: "显示智能提示" }
       : undefined,
     range
   }));
